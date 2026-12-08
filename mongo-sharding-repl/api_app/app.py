@@ -1,7 +1,6 @@
-import json
 import logging
+import logging.config
 import os
-import time
 from typing import List, Optional
 
 import motor.motor_asyncio
@@ -9,15 +8,14 @@ from bson import ObjectId
 from fastapi import Body, FastAPI, HTTPException, status
 from fastapi_cache import FastAPICache
 from fastapi_cache.backends.redis import RedisBackend
-from fastapi_cache.decorator import cache
+from fastapi_cache.decorator import cache as redis_cache
 from logmiddleware import RouterLoggingMiddleware, logging_config
-from pydantic import BaseModel, ConfigDict, EmailStr, Field
+from pydantic import BaseModel, Field
 from pydantic.functional_validators import BeforeValidator
-from pymongo import errors
 from redis import asyncio as aioredis
+from redis.exceptions import RedisError
 from typing_extensions import Annotated
 
-# Configure JSON logging
 logging.config.dictConfig(logging_config)
 logger = logging.getLogger(__name__)
 
@@ -29,7 +27,8 @@ app.add_middleware(
 
 DATABASE_URL = os.environ["MONGODB_URL"]
 DATABASE_NAME = os.environ["MONGODB_DATABASE_NAME"]
-REDIS_URL = os.getenv("REDIS_URL", None)
+COLLECTION_NAME = os.getenv("MONGODB_COLLECTION_NAME", "helloDoc")
+REDIS_URL = os.getenv("REDIS_URL")
 
 
 def nocache(*args, **kwargs):
@@ -39,42 +38,31 @@ def nocache(*args, **kwargs):
     return decorator
 
 
-if REDIS_URL:
-    cache = cache
-else:
-    cache = nocache
+cache = redis_cache if REDIS_URL else nocache
 
 
 client = motor.motor_asyncio.AsyncIOMotorClient(DATABASE_URL)
 db = client[DATABASE_NAME]
 
-# Represents an ObjectId field in the database.
-# It will be represented as a `str` on the model so that it can be serialized to JSON.
 PyObjectId = Annotated[str, BeforeValidator(str)]
+UserId = Annotated[int, Field(strict=True, ge=-(2**63), lt=2**63)] | str
 
 
 @app.on_event("startup")
 async def startup():
     if REDIS_URL:
-        redis = aioredis.from_url(REDIS_URL, encoding="utf8", decode_responses=True)
+        redis = aioredis.from_url(REDIS_URL)
         FastAPICache.init(RedisBackend(redis), prefix="api:cache")
 
 
 class UserModel(BaseModel):
-    """
-    Container for a single user record.
-    """
-
     id: Optional[PyObjectId] = Field(alias="_id", default=None)
-    age: int = Field(...)
-    name: str = Field(...)
+    userId: UserId | None = None
+    age: int
+    name: str
 
 
 class UserCollection(BaseModel):
-    """
-    A container holding a list of `UserModel` instances.
-    """
-
     users: List[UserModel]
 
 
@@ -87,12 +75,6 @@ async def root():
         collections[collection_name] = {
             "documents_count": await collection.count_documents({})
         }
-    try:
-        replica_status = await client.admin.command("replSetGetStatus")
-        replica_status = json.dumps(replica_status, indent=2, default=str)
-    except errors.OperationFailure:
-        replica_status = "No Replicas"
-
     topology_description = client.topology_description
     read_preference = client.client_options.read_preference
     topology_type = topology_description.topology_type_name
@@ -130,8 +112,6 @@ async def root():
 async def collection_count(collection_name: str):
     collection = db.get_collection(collection_name)
     items_count = await collection.count_documents({})
-    # status = await client.admin.command('replSetGetStatus')
-    # import ipdb; ipdb.set_trace()
     return {"status": "OK", "mongo_db": DATABASE_NAME, "items_count": items_count}
 
 
@@ -141,13 +121,12 @@ async def collection_count(collection_name: str):
     response_model=UserCollection,
     response_model_by_alias=False,
 )
-@cache(expire=60 * 1)
+@cache(expire=60, namespace="users")
 async def list_users(collection_name: str):
     """
     List all of the user data in the database.
     The response is unpaginated and limited to 1000 results.
     """
-    time.sleep(1)
     collection = db.get_collection(collection_name)
     return UserCollection(users=await collection.find().to_list(1000))
 
@@ -178,14 +157,23 @@ async def show_user(collection_name: str, name: str):
     response_model_by_alias=False,
 )
 async def create_user(collection_name: str, user: UserModel = Body(...)):
-    """
-    Insert a new user record.
+    if collection_name != COLLECTION_NAME:
+        raise HTTPException(status_code=404, detail="Collection is not configured for writes")
 
-    A unique `id` will be created and provided in the response.
-    """
-    collection = db.get_collection(collection_name)
-    new_user = await collection.insert_one(
-        user.model_dump(by_alias=True, exclude=["id"])
-    )
-    created_user = await collection.find_one({"_id": new_user.inserted_id})
-    return created_user
+    document = user.model_dump(exclude={"id"})
+    document["_id"] = ObjectId()
+    if document["userId"] is None:
+        document["userId"] = str(document["_id"])
+
+    [route] = await db.aggregate([
+        {"$documents": {"$literal": [{"userId": document["userId"]}]}},
+        {"$project": {"bucket": {"$abs": {"$mod": [{"$toHashedIndexKey": "$userId"}, 2]}}}},
+    ]).to_list(1)
+    document["bucket"] = route["bucket"]
+    await db[COLLECTION_NAME].insert_one(document)
+    if REDIS_URL:
+        try:
+            await FastAPICache.clear(namespace="users")
+        except RedisError:
+            logger.warning("Failed to invalidate users cache", exc_info=True)
+    return document

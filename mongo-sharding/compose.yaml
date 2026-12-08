@@ -1,0 +1,55 @@
+name: mongo-sharding
+
+x-mongo: &mongo
+  image: mongo:latest
+  restart: unless-stopped
+  networks: [app-network]
+  command: [mongod, --bind_ip_all, --wiredTigerCacheSizeGB, "0.256"]
+  healthcheck:
+    test: ["CMD", "bash", "-c", "true </dev/tcp/127.0.0.1/27017"]
+    interval: 5s
+    timeout: 5s
+    retries: 24
+
+services:
+  shard1:
+    <<: *mongo
+    volumes:
+      - shard1-data:/data/db
+
+  shard2:
+    <<: *mongo
+    volumes:
+      - shard2-data:/data/db
+
+  pymongo_api:
+    build: ./api_app
+    restart: unless-stopped
+    networks: [app-network]
+    ports:
+      - "8080:8080"
+    volumes:
+      - type: bind
+        source: ./api_app/app.py
+        target: /app/app.py
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      shard1:
+        condition: service_healthy
+      shard2:
+        condition: service_healthy
+    environment:
+      MONGODB_DATABASE_NAME: somedb
+      MONGODB_COLLECTION_NAME: helloDoc
+      MONGODB_SHARD1_URL: mongodb://shard1:27017
+      MONGODB_SHARD2_URL: mongodb://shard2:27017
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  shard1-data:
+  shard2-data:

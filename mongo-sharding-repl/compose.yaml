@@ -1,0 +1,113 @@
+name: mongo-sharding-repl
+
+x-mongo: &mongo
+  image: mongo:latest
+  restart: unless-stopped
+  networks: &app-networks [app-network]
+  healthcheck:
+    test: ["CMD", "bash", "-c", "true </dev/tcp/127.0.0.1/27017"]
+    interval: 5s
+    timeout: 5s
+    retries: 24
+
+services:
+  config:
+    <<: *mongo
+    command: [mongod, --configsvr, --replSet, config-rs, --port, "27017", --bind_ip_all, --wiredTigerCacheSizeGB, "0.256"]
+    volumes:
+      - config-data:/data/configdb
+
+  shard1-1: &shard1
+    <<: *mongo
+    command: [mongod, --shardsvr, --replSet, shard1, --port, "27017", --bind_ip_all, --wiredTigerCacheSizeGB, "0.256"]
+    volumes:
+      - shard1-1-data:/data/db
+
+  shard1-2:
+    <<: *shard1
+    volumes:
+      - shard1-2-data:/data/db
+
+  shard1-3:
+    <<: *shard1
+    volumes:
+      - shard1-3-data:/data/db
+
+  shard2-1: &shard2
+    <<: *mongo
+    command: [mongod, --shardsvr, --replSet, shard2, --port, "27017", --bind_ip_all, --wiredTigerCacheSizeGB, "0.256"]
+    volumes:
+      - shard2-1-data:/data/db
+
+  shard2-2:
+    <<: *shard2
+    volumes:
+      - shard2-2-data:/data/db
+
+  shard2-3:
+    <<: *shard2
+    volumes:
+      - shard2-3-data:/data/db
+
+  mongos:
+    image: mongo:latest
+    restart: unless-stopped
+    networks: *app-networks
+    depends_on:
+      config:
+        condition: service_healthy
+    command: [mongos, --configdb, "config-rs/config:27017", --bind_ip_all]
+
+  sharding-init:
+    image: mongo:latest
+    networks: *app-networks
+    depends_on:
+      config:
+        condition: service_healthy
+      shard1-1:
+        condition: service_healthy
+      shard1-2:
+        condition: service_healthy
+      shard1-3:
+        condition: service_healthy
+      shard2-1:
+        condition: service_healthy
+      shard2-2:
+        condition: service_healthy
+      shard2-3:
+        condition: service_healthy
+      mongos:
+        condition: service_started
+    environment: &mongo-data
+      MONGODB_DATABASE_NAME: somedb
+      MONGODB_COLLECTION_NAME: helloDoc
+    volumes:
+      - ./scripts/sharding-init.js:/scripts/sharding-init.js:ro
+    entrypoint: [mongosh, --nodb, --quiet, --file, /scripts/sharding-init.js]
+
+
+  pymongo_api:
+    build: ./api_app
+    restart: unless-stopped
+    networks: *app-networks
+    ports:
+      - "8080:8080"
+    depends_on:
+      sharding-init:
+        condition: service_completed_successfully
+    environment:
+      <<: *mongo-data
+      MONGODB_URL: "mongodb://mongos:27017/?w=majority"
+
+networks:
+  app-network:
+    driver: bridge
+
+volumes:
+  config-data:
+  shard1-1-data:
+  shard1-2-data:
+  shard1-3-data:
+  shard2-1-data:
+  shard2-2-data:
+  shard2-3-data:
