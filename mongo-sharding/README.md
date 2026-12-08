@@ -8,21 +8,15 @@
 
 ## Запуск
 
-Из каталога `mongo-sharding`:
-
 ```bash
-docker compose up --build -d
+sudo docker compose up --build -d
+```
+Заполнить коллекцию helloDoc 1000 тестовыми документами: 
+```bash
+./scripts/mongo-init.sh
 ```
 
-Проект доступен по адресу [localhost:8080/docs](http://localhost:8080/docs). Добавить запись:
-
-```bash
-curl -fsS http://localhost:8080/helloDoc/users \
-  -H 'Content-Type: application/json' \
-  -d '{"userId":42,"age":20,"name":"Ada"}'
-```
-
-Заполнение коллекции 1000 тестовыми документами: `./scripts/mongo-init.sh`.
+Проект доступен по адресу [localhost:8080/docs](http://localhost:8080/docs). 
 
 ## Выборка
 

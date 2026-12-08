@@ -17,23 +17,17 @@ Redis кэширует список пользователей на 60 секу�
 
 ## Запуск
 
-Из каталога `sharding-repl-cache`:
+Из каталога `sharding-repl-cache` выполнить:
 
 ```bash
-docker compose up --build -d
+sudo docker compose up --build -d
 ```
-
-Сервис `sharding-init` настраивает replica set и зоны перед запуском pymongo-api. Если `somedb.helloDoc` уже шардирована по прежнему ключу `{userId: "hashed"}`, настройка заполняет `bucket` у старых документов и меняет ключ шардирования.
-
-Проект доступен по адресу [localhost:8080/docs](http://localhost:8080/docs). Добавить запись:
-
+Заполнить коллекцию helloDoc 1000 тестовыми документами: 
 ```bash
-curl -fsS http://localhost:8080/helloDoc/users \
-  -H 'Content-Type: application/json' \
-  -d '{"userId":42,"age":20,"name":"Ada"}'
+./scripts/mongo-init.sh
 ```
 
-Заполнение коллекции 1000 тестовыми документами: `./scripts/mongo-init.sh`.
+Проект доступен по адресу [localhost:8080/docs](http://localhost:8080/docs). 
 
 ## Выборка
 
